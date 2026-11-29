@@ -22,6 +22,7 @@ ap.add_argument("--runs", default="runs")
 ap.add_argument("--d_model", type=int, default=128)
 ap.add_argument("--layers", type=int, default=3)
 ap.add_argument("--split", default="val", help="val or test (held-out)")
+ap.add_argument("--lstm_pred", default=None, help="optional LSTM predictions .npy (N,30,2), same row order")
 a = ap.parse_args()
 out = os.path.join(a.runs, "analysis" if a.split == "val" else f"analysis_{a.split}"); os.makedirs(out, exist_ok=True)
 dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -57,6 +58,11 @@ ade_k1, fde_k1 = [e[:, 0] for e in errs(k1)]
 A3, F3 = errs(k3); top = p3.argmax(1); idx = np.arange(len(F))
 ade_top, fde_top = A3[idx, top], F3[idx, top]
 minade, minfde = A3.min(1), F3.min(1)
+LSTM = None
+if a.lstm_pred:
+    LSTM = np.load(a.lstm_pred).astype(np.float32)
+    assert LSTM.shape == F.shape, f"LSTM predictions {LSTM.shape} do not match {F.shape}"
+    ade_ls, fde_ls = [e[:, 0] for e in errs(LSTM[:, None])]
 
 # ---------- maneuver labels from the ground-truth future (agent frame, x = forward) ----------
 # Turn = heading change > 30 deg, measured over the last 0.5 s, only if the car actually moves there
@@ -75,8 +81,8 @@ man[moving & (end_dir < -30)] = "right turn"
 man[(travel < 3.0) & (v_now < 2)] = "slow/stationary"
 
 # ---------- tables ----------
-rows = [("Constant velocity", ade_cv, fde_cv), ("Transformer K=1", ade_k1, fde_k1),
-        ("Transformer K=3 (top-confidence)", ade_top, fde_top)]
+rows = [("Constant velocity", ade_cv, fde_cv)] + ([("LSTM", ade_ls, fde_ls)] if LSTM is not None else []) + \
+       [("Transformer K=1", ade_k1, fde_k1), ("Transformer K=3 (top-confidence)", ade_top, fde_top)]
 tab = [{"model": n, "ADE": a_.mean(), "FDE": f_.mean()} for n, a_, f_ in rows]
 tab.append({"model": "Transformer K=3 (best of 3)", "minADE@3": minade.mean(), "minFDE@3": minfde.mean()})
 pd.DataFrame(tab).round(3).to_csv(os.path.join(out, "results_table.csv"), index=False)
@@ -84,9 +90,12 @@ pd.DataFrame(tab).round(3).to_csv(os.path.join(out, "results_table.csv"), index=
 bm = []
 for m_ in ["straight", "braking", "left turn", "right turn", "slow/stationary"]:
     s = man == m_
-    bm.append({"maneuver": m_, "n": int(s.sum()),
-               "CV_ADE": ade_cv[s].mean(), "K1_ADE": ade_k1[s].mean(), "K3_minADE": minade[s].mean(),
-               "CV_FDE": fde_cv[s].mean(), "K1_FDE": fde_k1[s].mean(), "K3_minFDE": minfde[s].mean()})
+    r = {"maneuver": m_, "n": int(s.sum()), "CV_ADE": ade_cv[s].mean()}
+    if LSTM is not None: r["LSTM_ADE"] = ade_ls[s].mean()
+    r.update({"K1_ADE": ade_k1[s].mean(), "K3_minADE": minade[s].mean(), "CV_FDE": fde_cv[s].mean()})
+    if LSTM is not None: r["LSTM_FDE"] = fde_ls[s].mean()
+    r.update({"K1_FDE": fde_k1[s].mean(), "K3_minFDE": minfde[s].mean()})
+    bm.append(r)
 pd.DataFrame(bm).round(3).to_csv(os.path.join(out, "by_maneuver.csv"), index=False)
 
 # ---------- paired bootstrap (resample examples, 2000 times) ----------
@@ -98,6 +107,14 @@ ci = []
 for name, d in [("ADE: CV - K1", ade_cv - ade_k1), ("FDE: CV - K1", fde_cv - fde_k1),
                 ("ADE: K1 - K3top", ade_k1 - ade_top), ("FDE: K1 - K3top", fde_k1 - fde_top)]:
     m_, lo, hi = boot(d); ci.append({"comparison": name, "mean_diff_m": m_, "ci_low": lo, "ci_high": hi})
+if LSTM is not None:                                   # separate RNG so the original numbers/figures are unchanged
+    rng_l, keep = np.random.default_rng(1), rng
+    rng = rng_l
+    for name, d in [("ADE: CV - LSTM", ade_cv - ade_ls), ("FDE: CV - LSTM", fde_cv - fde_ls),
+                    ("ADE: LSTM - K1", ade_ls - ade_k1), ("FDE: LSTM - K1", fde_ls - fde_k1)]:
+        m_, lo, hi = boot(d); ci.append({"comparison": name, "mean_diff_m": m_, "ci_low": lo, "ci_high": hi})
+    ci.append({"comparison": "share of cars LSTM better than K1 (ADE)", "mean_diff_m": float((ade_ls < ade_k1).mean())})
+    rng = keep
 pd.DataFrame(ci).round(3).to_csv(os.path.join(out, "bootstrap_ci.csv"), index=False)
 
 # ---------- figures ----------
@@ -112,7 +129,8 @@ for ax, i in zip(axs.flat, ex):
     ax.plot(F[i, :, 0], F[i, :, 1], "g-", lw=2, label="ground truth")
     ax.plot(cv[i, 0, :, 0], cv[i, 0, :, 1], "--", c="gray", label="const. velocity")
     ax.plot(k1[i, 0, :, 0], k1[i, 0, :, 1], "b-", label="Transformer K=1")
-    ax.set_title(f"{man[i]}  (ADE {ade_k1[i]:.2f} m)"); ax.axis("equal"); ax.grid(alpha=.3)
+    if LSTM is not None: ax.plot(LSTM[i, :, 0], LSTM[i, :, 1], "-.", c="tab:purple", label="LSTM")
+    ax.set_title(f"{man[i]}  (ADE K=1 {ade_k1[i]:.2f} m" + (f", LSTM {ade_ls[i]:.2f} m)" if LSTM is not None else ")")); ax.axis("equal"); ax.grid(alpha=.3)
 axs[0, 0].legend(fontsize=8); fig.suptitle(f"Single-trajectory predictions, random moving vehicles ({SPLIT} set, agent frame, metres)")
 fig.tight_layout(); fig.savefig(os.path.join(out, "fig1_single_overlays.png"), dpi=150); plt.close(fig)
 
@@ -126,10 +144,12 @@ for ax, i in zip(axs.flat, ex):
 fig.suptitle(f"Multimodal Transformer (K=3): random moving vehicles by maneuver ({SPLIT} set)"); fig.tight_layout()
 fig.savefig(os.path.join(out, "fig2_multimodal.png"), dpi=150); plt.close(fig)
 
-names = ["Const. velocity", "Transformer K=1", "K=3 top-conf.", "K=3 best-of-3*"]
-fig, ax = plt.subplots(figsize=(8, 4.5)); x = np.arange(4)
-ax.bar(x - .2, [ade_cv.mean(), ade_k1.mean(), ade_top.mean(), minade.mean()], .4, label="ADE")
-ax.bar(x + .2, [fde_cv.mean(), fde_k1.mean(), fde_top.mean(), minfde.mean()], .4, label="FDE")
+names = ["Const. velocity"] + (["LSTM"] if LSTM is not None else []) + ["Transformer K=1", "K=3 top-conf.", "K=3 best-of-3*"]
+A_ = [ade_cv.mean()] + ([ade_ls.mean()] if LSTM is not None else []) + [ade_k1.mean(), ade_top.mean(), minade.mean()]
+F_ = [fde_cv.mean()] + ([fde_ls.mean()] if LSTM is not None else []) + [fde_k1.mean(), fde_top.mean(), minfde.mean()]
+fig, ax = plt.subplots(figsize=(9, 4.5)); x = np.arange(len(names))
+ax.bar(x - .2, A_, .4, label="ADE")
+ax.bar(x + .2, F_, .4, label="FDE")
 ax.set_xticks(x, names); ax.set_ylabel("error (m)"); ax.legend()
 ax.set_title(f"{SPLIT.capitalize()} error (*best-of-3 = minADE@3/minFDE@3, not directly comparable)")
 fig.tight_layout(); fig.savefig(os.path.join(out, "fig3_error_bars.png"), dpi=150); plt.close(fig)
