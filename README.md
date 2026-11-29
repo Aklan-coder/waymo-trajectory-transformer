@@ -1,11 +1,12 @@
 # Multimodal Transformer Vehicle Trajectory Prediction (Waymo)
 
-CSCE 883 project, Transformer part (Abdulahi Taiwo). Teammate: Pallavi Aashadapu (LSTM).
+CSCE 883 project. Transformer models: Abdulahi Taiwo. LSTM: Pallavi Aashadapu (code and details in [`lstm/`](lstm/)).
 
 Predicts where a vehicle will be over the next **3 seconds (30 positions)** from its last
 **1.1 seconds (11 positions)**, using the Waymo Open Motion Dataset v1.3.1. Compares a
-constant-velocity baseline, a single-output Transformer (K=1) and a multimodal
-Transformer that outputs 3 candidate paths with probabilities (K=3).
+constant-velocity baseline, an LSTM, a single-output Transformer (K=1) and a multimodal
+Transformer that outputs 3 candidate paths with probabilities (K=3). All learned models are
+trained on the same 1,000 training files and scored on the same 12,700 test vehicles.
 
 ## Project structure
 
@@ -15,7 +16,8 @@ waymo-trajectory-transformer/
 ├── fetch_convert.py       # download Waymo files in batches + convert in parallel (any number, up to all 1000)
 ├── models.py              # Transformer (K=1 / K=3), losses, constant-velocity baseline
 ├── train.py               # training + per-epoch validation, saves best checkpoint
-├── analyze.py             # tables, maneuver breakdown, bootstrap CIs, 4 figures
+├── analyze.py             # tables, maneuver breakdown, bootstrap CIs, 4 figures (--lstm_pred adds the LSTM)
+├── lstm/                  # LSTM model, training, evaluation (see lstm/README.md)
 ├── requirements.txt
 ├── scripts/
 │   ├── setup.sh           # one-time setup on a Linux GPU machine (e.g. Chameleon)
@@ -25,7 +27,8 @@ waymo-trajectory-transformer/
 ├── tests/
 │   └── test_pipeline.py   # self-test, no download or GPU needed
 └── results/
-    └── 1000_files/        # final results: tables, maneuver breakdown, bootstrap CIs, figures, training logs
+    ├── 1000_files/            # Transformer-only results and training logs
+    └── 1000_files_all_models/ # FINAL: CV + LSTM + Transformer K=1/K=3 on the same test set
 ```
 
 ## Setup
@@ -90,18 +93,19 @@ Training: AdamW (lr 3e-4, weight decay 1e-4), one-cycle schedule, batch 256,
 gradient clipping 1.0, seed 0. Loss: K=1 = ADE; K=3 = best-of-3 ADE + 0.5 × cross-entropy
 on which path was best. Best epoch chosen on validation; final scores on test.
 
-## Results (all 1000 training files, test set of 12,700 vehicles)
+## Results (all models trained on all 1,000 training files, test set of 12,700 vehicles)
 
-Trained on all 1,000 Waymo training files (about 4.09 million vehicle samples) for 10 epochs
-on an NVIDIA RTX 6000 GPU (Chameleon Cloud). Best epoch chosen on validation (12,145 vehicles);
-all numbers below are on the separate test set.
+All learned models were trained on the same 1,000 Waymo training files (about 4.09 million vehicle
+samples) on an NVIDIA RTX 6000 GPU (Chameleon Cloud). Model selection used the validation set
+(12,145 vehicles); every number below is on the separate test set, scored once.
 
 | Model | ADE (m) | FDE (m) | minADE@3 (m) | minFDE@3 (m) |
 |---|---|---|---|---|
 | Constant velocity | 1.414 | 3.849 | — | — |
+| LSTM (residual, hidden 256) | **0.610** | **1.732** | — | — |
 | Transformer K=1 | 0.650 | 1.830 | — | — |
 | Transformer K=3, top-confidence path | 0.683 | 1.917 | — | — |
-| Transformer K=3, best of 3 paths | — | — | 0.364 | 0.977 |
+| Transformer K=3, best of 3 paths | — | — | **0.364** | **0.977** |
 
 **Paired bootstrap (2,000 resamples), 95% confidence intervals**
 
@@ -109,34 +113,57 @@ all numbers below are on the separate test set.
 |---|---|---|
 | ADE: constant velocity − K=1 | 0.763 | [0.743, 0.785] |
 | FDE: constant velocity − K=1 | 2.019 | [1.963, 2.073] |
+| ADE: constant velocity − LSTM | 0.804 | [0.783, 0.825] |
+| FDE: constant velocity − LSTM | 2.116 | [2.060, 2.176] |
+| ADE: LSTM − K=1 | −0.040 | [−0.046, −0.035] |
+| FDE: LSTM − K=1 | −0.097 | [−0.112, −0.083] |
 | ADE: K=1 − K=3 top path | −0.033 | [−0.038, −0.028] |
 | FDE: K=1 − K=3 top path | −0.087 | [−0.101, −0.073] |
 
-The Transformer cuts constant-velocity error by about 54% (ADE) and 52% (FDE). The K=3 model's
-single most-confident path is slightly worse than K=1, but the best of its 3 paths is much better
-(minADE 0.364 m), showing it captures several plausible futures.
+- Both learned single-path models cut the constant-velocity error by more than half.
+- The LSTM is slightly but significantly better than the single-path Transformer on average
+  (0.040 m ADE, 0.097 m FDE), yet it is better on only 47.6% of vehicles: its advantage comes from
+  fewer large errors, mainly on right turns and braking.
+- The multimodal Transformer's best-of-3 path (minADE 0.364 m) is about 40% closer than any single
+  path, in every maneuver. One path is not enough when the future is uncertain.
+- minADE@3 / minFDE@3 is a best-of-3 score and is not directly comparable with single-path ADE/FDE.
 
-**By maneuver (test set)**
+**By maneuver (test set, ADE / FDE in metres)**
 
-| Maneuver | n | CV ADE | K=1 ADE | K=3 minADE | CV FDE | K=1 FDE | K=3 minFDE |
-|---|---|---|---|---|---|---|---|
-| Straight | 7,484 | 1.390 | 0.740 | 0.406 | 3.752 | 2.079 | 1.078 |
-| Braking | 1,548 | 2.517 | 0.847 | 0.433 | 6.855 | 2.235 | 1.084 |
-| Left turn | 583 | 3.313 | 0.954 | 0.698 | 9.241 | 2.808 | 2.057 |
-| Right turn | 479 | 2.985 | 1.158 | 0.784 | 8.358 | 3.418 | 2.370 |
-| Slow / stationary | 2,606 | 0.113 | 0.115 | 0.048 | 0.306 | 0.362 | 0.125 |
+| Maneuver | n | CV ADE | LSTM ADE | K=1 ADE | K=3 minADE | CV FDE | LSTM FDE | K=1 FDE | K=3 minFDE |
+|---|---|---|---|---|---|---|---|---|---|
+| Straight | 7,484 | 1.390 | 0.696 | 0.740 | 0.406 | 3.752 | 1.971 | 2.079 | 1.078 |
+| Braking | 1,548 | 2.517 | 0.772 | 0.847 | 0.433 | 6.855 | 2.076 | 2.235 | 1.084 |
+| Left turn | 583 | 3.313 | 0.935 | 0.954 | 0.698 | 9.241 | 2.792 | 2.808 | 2.057 |
+| Right turn | 479 | 2.985 | 1.029 | 1.158 | 0.784 | 8.358 | 3.069 | 3.418 | 2.370 |
+| Slow / stationary | 2,606 | 0.113 | 0.116 | 0.115 | 0.048 | 0.306 | 0.362 | 0.362 | 0.125 |
 
-The biggest gains over constant velocity are on turns and braking, where a straight-line guess fails.
+**Training setups (each model uses its own recipe; data and evaluation are identical)**
 
-**Figures** (in `results/1000_files/`)
+| | LSTM | Transformer K=1 / K=3 |
+|---|---|---|
+| Parameters | about 0.88M | 0.65M / 0.68M |
+| Optimiser | Adam, lr 1e-3, halved on plateau | AdamW, lr 3e-4, one-cycle, weight decay 1e-4 |
+| Batch / epochs | 1,024 / early stopping (best epoch 28 of 34) | 256 / 10, best epoch on validation |
+| Inputs | standardised | raw (agent frame) |
+| Output | correction added to a constant-velocity path | full path; K=3 adds confidences |
+| Loss | ADE | K=1: ADE; K=3: best-of-3 ADE + 0.5 × cross-entropy |
+
+**Figures** (in `results/1000_files_all_models/`)
 
 | | |
 |---|---|
-| ![Single-path predictions](results/1000_files/fig1_single_overlays.png) | ![Multimodal predictions](results/1000_files/fig2_multimodal.png) |
-| ![Error by maneuver](results/1000_files/fig3_error_bars.png) | ![Training curves](results/1000_files/fig4_loss_curves.png) |
+| ![Single-path predictions](results/1000_files_all_models/fig1_single_overlays.png) | ![Multimodal predictions](results/1000_files_all_models/fig2_multimodal.png) |
+| ![Error by model](results/1000_files_all_models/fig3_error_bars.png) | ![Transformer training curves](results/1000_files_all_models/fig4_loss_curves.png) |
+
+To reproduce the combined analysis (after training both models):
+```bash
+python analyze.py --data data --runs runs_1000 --split test --lstm_pred lstm/results/final_1000/pred_lstm.npy
+```
 
 ## Notes
 
-- The LSTM (Pallavi) should be evaluated on the same `data_N/test` files, with predictions
-  saved as an array of shape (number of test samples, 30, 2) in alphabetical file order.
+- The LSTM uses the same `data/val` and `data/test` files; its predictions are saved as an array of
+  shape (12,700, 30, 2) in alphabetical file order, the same row order `analyze.py` uses.
+- Model weights and prediction arrays are not tracked by git (`*.pt`, `*.npy`, `*.npz` are ignored).
 - Data use follows the Waymo Dataset License Agreement for Non-Commercial Use.
