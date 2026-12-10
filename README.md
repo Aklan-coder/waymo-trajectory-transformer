@@ -1,12 +1,31 @@
-# Multimodal Transformer Vehicle Trajectory Prediction (Waymo)
+# Multimodal Transformer-Based Vehicle Trajectory Prediction Under Uncertain Driving Conditions
 
-CSCE 883 project. Transformer models: Abdulahi Taiwo. LSTM: Pallavi Aashadapu (code and details in [`lstm/`](lstm/)).
+**CSCE 883: Graduate Machine Learning, Fall 2026, final project**
+Department of Computer Science and Engineering, University of South Carolina
+
+## Authors
+
+| Name | Email | Contribution |
+|---|---|---|
+| Abdulahi Taiwo | ataiwo@email.sc.edu | Data pipeline (TensorFlow-free Waymo conversion), Transformer K=1 and multimodal K=3, shared evaluation and comparative analysis |
+| Pallavi Aashadapu | pallavia@email.sc.edu | LSTM model, tuning and training (code and details in [`lstm/`](lstm/)) |
+
+## Overview
 
 Predicts where a vehicle will be over the next **3 seconds (30 positions)** from its last
 **1.1 seconds (11 positions)**, using the Waymo Open Motion Dataset v1.3.1. Compares a
 constant-velocity baseline, an LSTM, a single-output Transformer (K=1) and a multimodal
 Transformer that outputs 3 candidate paths with probabilities (K=3). All learned models are
 trained on the same 1,000 training files and scored on the same 12,700 test vehicles.
+
+## Dataset
+
+- **Waymo Open Motion Dataset v1.3.1** (scenario format): https://waymo.com/open/data/motion/
+  (free registration and acceptance of the Waymo non-commercial licence required).
+- **Files used:** all 1,000 training files; validation files 00000–00004 for model selection
+  (12,145 vehicles) and 00005–00009 as the held-out test set (12,700 vehicles).
+- The raw data is not included in this repository because of the licence. `fetch_convert.py` and
+  `preprocess_womd.py` download and convert it into exactly the samples used here.
 
 ## Project structure
 
@@ -96,7 +115,7 @@ on which path was best. Best epoch chosen on validation; final scores on test.
 ## Results (all models trained on all 1,000 training files, test set of 12,700 vehicles)
 
 All learned models were trained on the same 1,000 Waymo training files (about 4.09 million vehicle
-samples) on an NVIDIA RTX 6000 GPU (Chameleon Cloud). Model selection used the validation set
+samples) on an NVIDIA Quadro RTX 6000 GPU (Chameleon Cloud). Model selection used the validation set
 (12,145 vehicles); every number below is on the separate test set, scored once.
 
 | Model | ADE (m) | FDE (m) | minADE@3 (m) | minFDE@3 (m) |
@@ -167,3 +186,14 @@ python analyze.py --data data --runs runs_1000 --split test --lstm_pred lstm/res
   shape (12,700, 30, 2) in alphabetical file order, the same row order `analyze.py` uses.
 - Model weights and prediction arrays are not tracked by git (`*.pt`, `*.npy`, `*.npz` are ignored).
 - Data use follows the Waymo Dataset License Agreement for Non-Commercial Use.
+
+## Citation
+
+If you use this code, please cite:
+
+> A. Taiwo and P. Aashadapu, "Multimodal Transformer-Based Vehicle Trajectory Prediction Under
+> Uncertain Driving Conditions," CSCE 883 Final Project Report, University of South Carolina, 2026.
+
+## Contact
+
+Abdulahi Taiwo (ataiwo@email.sc.edu) · Pallavi Aashadapu (pallavia@email.sc.edu)
